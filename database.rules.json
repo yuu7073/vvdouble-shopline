@@ -18,6 +18,14 @@
         "ts"
       ]
     },
+    "tools": {
+      "roles": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": false
+        }
+      }
+    },
     "igwall": {
       "public": {
         ".read": true,

@@ -12,7 +12,6 @@ const report = require("./report");
 admin.initializeApp();
 
 const SHOPLINE_TOKEN = defineSecret("SHOPLINE_TOKEN");
-const TOOL_PASSWORD = defineSecret("TOOL_PASSWORD");
 const ANTHROPIC_KEY = defineSecret("ANTHROPIC_KEY");
 
 // 美編整合工具 · 商品文案 AI 生成（P1 四段）品牌鐵律 prompt
@@ -123,8 +122,83 @@ function cors(req, res) {
   const ok = ALLOW_ORIGINS.some((o) => origin === o || origin.startsWith(o + ":"));
   res.set("Access-Control-Allow-Origin", ok ? origin : ALLOW_ORIGINS[0]);
   res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.set("Access-Control-Allow-Headers", "Content-Type, X-Tool-Password");
+  res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.set("Access-Control-Max-Age", "3600");
+}
+
+// ---------- 每人一組帳號（Firebase Authentication + /tools/roles 名單） ----------
+// 名單：/tools/roles/<uid> = { email, name, admin, tools:{batch,reels}, disabled }
+// 第一位管理者：名單是空的時候，用 BOOTSTRAP_ADMIN 這個信箱登入就自動成為管理者（之後名單不空就不再觸發）
+const BOOTSTRAP_ADMIN = "yuu7073@gmail.com";
+const TOOL_KEYS = ["batch", "reels"];
+
+async function authUser(req, db) {
+  const m = /^Bearer (.+)$/.exec(req.get("Authorization") || "");
+  if (!m) return null;
+  let dec;
+  try { dec = await admin.auth().verifyIdToken(m[1], true); } catch (e) { return null; }
+  const ref = db.ref(`/tools/roles/${dec.uid}`);
+  let snap = await ref.get();
+  if (!snap.exists()) {
+    const all = await db.ref("/tools/roles").get();
+    if (!all.exists() && dec.email && dec.email.toLowerCase() === BOOTSTRAP_ADMIN && dec.email_verified !== false) {
+      await ref.set({ email: dec.email, name: "Vivian", admin: true, tools: { batch: true, reels: true }, createdAt: Date.now() });
+      snap = await ref.get();
+    } else {
+      return null;
+    }
+  }
+  const r = snap.val() || {};
+  if (r.disabled) return null;
+  return { uid: dec.uid, email: dec.email || r.email || "", name: r.name || dec.email || "", admin: !!r.admin, tools: r.tools || {} };
+}
+
+// 帳號管理（只有管理者）：回傳 {handled, result} 或丟錯
+async function accountAction(action, body, user, db) {
+  if (!action.startsWith("acct_")) return null;
+  if (!user.admin) throw new Error("只有管理者可以管理帳號");
+  const listRoles = async () => {
+    const snap = await db.ref("/tools/roles").get();
+    const v = snap.val() || {};
+    return Object.keys(v).map((uid) => ({ uid, email: v[uid].email || "", name: v[uid].name || "", admin: !!v[uid].admin, tools: v[uid].tools || {}, disabled: !!v[uid].disabled, createdAt: v[uid].createdAt || 0 }))
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  };
+  switch (action) {
+    case "acct_list":
+      return { accounts: await listRoles(), me: user.uid };
+    case "acct_create": {
+      const email = String(body.email || "").trim().toLowerCase();
+      const name = String(body.name || "").trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("信箱格式不對");
+      if (!name) throw new Error("請填名字");
+      const tools = {}; TOOL_KEYS.forEach((k) => { tools[k] = !!(body.tools || {})[k]; });
+      // 先建 Firebase 帳號（隨機密碼，本人收到「設定密碼」信後自己設）
+      let u;
+      try { u = await admin.auth().getUserByEmail(email); } catch (e) { u = null; }
+      if (!u) u = await admin.auth().createUser({ email, displayName: name, password: require("crypto").randomBytes(24).toString("base64url") });
+      await db.ref(`/tools/roles/${u.uid}`).set({ email, name, admin: !!body.admin, tools, createdAt: Date.now(), by: user.email });
+      return { ok: true, uid: u.uid, accounts: await listRoles() };
+    }
+    case "acct_update": {
+      const uid = String(body.uid || "");
+      const snap = await db.ref(`/tools/roles/${uid}`).get();
+      if (!snap.exists()) throw new Error("找不到這個帳號");
+      const patch = {};
+      if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
+      if (body.tools) { const t = {}; TOOL_KEYS.forEach((k) => { t[k] = !!body.tools[k]; }); patch.tools = t; }
+      if (typeof body.admin === "boolean") { if (uid === user.uid && !body.admin) throw new Error("不能取消自己的管理者"); patch.admin = body.admin; }
+      if (typeof body.disabled === "boolean") {
+        if (uid === user.uid && body.disabled) throw new Error("不能停用自己");
+        patch.disabled = body.disabled;
+        await admin.auth().updateUser(uid, { disabled: body.disabled });
+        if (body.disabled) await admin.auth().revokeRefreshTokens(uid);     // 已登入的裝置立刻失效
+      }
+      await db.ref(`/tools/roles/${uid}`).update(patch);
+      return { ok: true, accounts: await listRoles() };
+    }
+    default:
+      throw new Error("未知的帳號動作");
+  }
 }
 
 // Google Sheets（用 Cloud Function 的服務帳號讀取；表單需分享給該帳號）
@@ -415,7 +489,7 @@ exports.shopline = onRequest(
     region: "asia-east1",
     memory: "512MiB",
     timeoutSeconds: 120,
-    secrets: [SHOPLINE_TOKEN, TOOL_PASSWORD, ANTHROPIC_KEY],
+    secrets: [SHOPLINE_TOKEN, ANTHROPIC_KEY],
     cors: false,
   },
   async (req, res) => {
@@ -423,14 +497,21 @@ exports.shopline = onRequest(
     if (req.method === "OPTIONS") return res.status(204).send("");
     if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
 
-    const pw = req.get("X-Tool-Password") || "";
-    if (!pw || pw !== TOOL_PASSWORD.value()) {
-      return res.status(401).json({ error: "密碼錯誤" });
+    const db = admin.database();
+    const user = await authUser(req, db);
+    if (!user) return res.status(401).json({ error: "請先登入（帳號沒有權限或已停用）" });
+    const { action } = req.body || {};
+    try {
+      const acct = await accountAction(String(action || ""), req.body || {}, user, db);
+      if (acct) return res.json(acct);
+    } catch (e) {
+      return res.status(400).json({ error: String(e.message || e) });
     }
+    if (action === "me") return res.json({ ok: true, user });
+    if (!user.tools.batch) return res.status(403).json({ error: "這個帳號沒有「批次中心」權限" });
+    req.body.uploader = user.name;   // 操作者改由帳號決定，網頁送來的一律忽略
 
     const token = SHOPLINE_TOKEN.value();
-    const { action } = req.body || {};
-    const db = admin.database();
 
     try {
       switch (action) {
@@ -1112,23 +1193,31 @@ async function aiTitle(db, p, token) {
 }
 
 exports.reels = onRequest(
-  { region: "asia-east1", memory: "512MiB", timeoutSeconds: 120, secrets: [SHOPLINE_TOKEN, TOOL_PASSWORD], cors: false },
+  { region: "asia-east1", memory: "512MiB", timeoutSeconds: 120, secrets: [SHOPLINE_TOKEN], cors: false },
   async (req, res) => {
     const db = admin.database();
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-    res.set("Access-Control-Allow-Headers", "Content-Type, X-Tool-Password");
+    res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
     if (req.method === "OPTIONS") return res.status(204).send("");
 
-    // ---------- 瀏覽器流程：YouTube 授權 ----------
+    // ---------- 瀏覽器流程：YouTube 授權（用程式登入後換來的一次性 state，10 分鐘有效） ----------
+    const checkState = async (s) => {
+      if (!s) return null;
+      const snap = await db.ref(`/youtube/authState/${s}`).get();
+      const v = snap.val();
+      if (!v || Date.now() - (v.t || 0) > 10 * 60 * 1000) return null;
+      return v;
+    };
     if (req.method === "GET") {
       const op = req.query.op || "";
       try {
         if (op === "auth") {
-          if ((req.query.pw || "") !== TOOL_PASSWORD.value()) return res.status(401).send(page("密碼錯誤", "請從程式的設定頁重新點「授權 YouTube」。"));
+          const st0 = await checkState(String(req.query.s || ""));
+          if (!st0) return res.status(401).send(page("連結已失效", "請從程式的設定頁重新點「設定／授權」。"));
           const client = await ytClient(db);
           if (!client) return res.status(400).send(page("還沒設定", "請先在程式設定頁填入 YouTube 用戶端 ID 與密鑰。"));
-          const state = Buffer.from(JSON.stringify({ pw: req.query.pw, t: Date.now() })).toString("base64url");
+          const state = String(req.query.s);
           const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
           u.searchParams.set("client_id", client.client_id);
           u.searchParams.set("redirect_uri", SELF_URL + "?op=oauth");
@@ -1140,9 +1229,9 @@ exports.reels = onRequest(
           return res.redirect(u.toString());
         }
         if (op === "oauth") {
-          let st = {};
-          try { st = JSON.parse(Buffer.from(String(req.query.state || ""), "base64url").toString()); } catch {}
-          if (st.pw !== TOOL_PASSWORD.value()) return res.status(401).send(page("驗證失敗", "請重新從程式發起授權。"));
+          const st = await checkState(String(req.query.state || ""));
+          if (!st) return res.status(401).send(page("驗證失敗", "請重新從程式發起授權。"));
+          await db.ref(`/youtube/authState/${String(req.query.state)}`).remove();
           if (req.query.error) return res.status(400).send(page("授權取消", String(req.query.error)));
           const client = await ytClient(db);
           const body = new URLSearchParams({ code: String(req.query.code || ""), client_id: client.client_id, client_secret: client.client_secret, redirect_uri: SELF_URL + "?op=oauth", grant_type: "authorization_code" });
@@ -1197,10 +1286,18 @@ exports.reels = onRequest(
 
     // ---------- 程式呼叫 ----------
     if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
-    const pw = req.get("X-Tool-Password") || "";
-    if (!pw || pw !== TOOL_PASSWORD.value()) return res.status(401).json({ error: "密碼錯誤" });
+    const user = await authUser(req, db);
+    if (!user) return res.status(401).json({ error: "請先登入（設定頁）" });
+    if (!user.tools.reels) return res.status(403).json({ error: "這個帳號沒有「實穿草稿產生器」權限" });
     const token = SHOPLINE_TOKEN.value();
     const { action } = req.body || {};
+    if (action === "me") return res.json({ ok: true, user });
+    const newAuthUrl = async () => {
+      if (!user.admin) throw new Error("只有管理者可以授權 YouTube");
+      const s = require("crypto").randomBytes(24).toString("base64url");
+      await db.ref(`/youtube/authState/${s}`).set({ uid: user.uid, t: Date.now() });
+      return `${SELF_URL}?op=auth&s=${s}`;
+    };
     try {
       switch (action) {
         case "ping": {
@@ -1217,11 +1314,11 @@ exports.reels = onRequest(
           if (clientId && clientSecret) await db.ref("/youtube/client").set({ client_id: clientId.trim(), client_secret: clientSecret.trim(), at: Date.now() });
           if (typeof anthropicKey === "string") await db.ref("/config/anthropicKey").set(anthropicKey.trim());
           if (typeof todoUrl === "string") await db.ref("/config/todoUrl").set(todoUrl.trim());
-          return res.json({ ok: true, authUrl: `${SELF_URL}?op=auth&pw=${encodeURIComponent(pw)}` });
+          return res.json({ ok: true, authUrl: await newAuthUrl() });
         }
 
         case "ytAuthUrl": {
-          return res.json({ url: `${SELF_URL}?op=auth&pw=${encodeURIComponent(pw)}` });
+          return res.json({ url: await newAuthUrl() });
         }
 
         case "ytAccessToken": {

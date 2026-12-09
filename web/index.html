@@ -65,6 +65,11 @@
   .tab.t-yellow.active{background:#e9c400;color:#2b2200}
   .tab.t-green{background:#bfe3cc;color:#14452a}
   .tab.t-green.active{background:var(--green);color:#fff}
+  .tab.t-gray{background:#dfe4ec;color:#33415C}
+  .tab.t-gray.active{background:var(--ink);color:#fff}
+  .tab.hidden{display:none}
+  #tblAcct td{font-size:13px;vertical-align:middle}
+  #tblAcct input[type=checkbox]{width:16px;height:16px}
   .catbox{display:flex;flex-wrap:wrap;gap:4px 12px;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px}
   .catbox label{display:inline-flex;align-items:center;gap:4px}
   #tblNp td{font-size:13px}
@@ -89,11 +94,24 @@
   <h1>官網批次中心</h1>
   <span class="muted">建立資料夾 ｜ 新品放圖 ｜ 文案／尺寸表 ｜ 活動設定 ｜ 商品建檔</span>
   <span class="sp"></span>
-  <label class="field">密碼 <input type="password" id="pw" size="12"></label>
-  <label class="field">操作者 <input type="text" id="who" size="8" placeholder="名字"></label>
+  <span class="field">操作者 <input type="text" id="who" size="8" readonly style="background:#f3f6fb"></span>
   <button class="btn ghost" id="btnPing">測試連線</button>
   <span id="pingMsg" class="muted"></span>
+  <button class="btn ghost" id="btnLogout">登出</button>
 </header>
+
+<div id="lock" style="position:fixed;inset:0;background:var(--bg);z-index:9000;display:flex;align-items:center;justify-content:center">
+  <div class="card" style="width:340px;padding:24px">
+    <div style="font-size:16px;font-weight:700;margin-bottom:14px">官網批次中心</div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <input type="email" id="loginEmail" placeholder="信箱" autocomplete="username" style="padding:9px 12px;border:1px solid var(--line);border-radius:6px;font-size:14px">
+      <input type="password" id="loginPw" placeholder="密碼" autocomplete="current-password" style="padding:9px 12px;border:1px solid var(--line);border-radius:6px;font-size:14px">
+      <button class="btn" id="btnLogin">登入</button>
+      <div id="loginMsg" class="muted" style="min-height:18px"></div>
+      <a href="#" id="btnForgot" class="muted" style="font-size:12px">忘記密碼／第一次登入先設定密碼</a>
+    </div>
+  </div>
+</div>
 
 <div class="tabs">
   <div class="tab t-orange" data-tab="mk">建立資料夾</div>
@@ -102,6 +120,7 @@
   <div class="tab t-yellow" data-tab="camp">活動設定</div>
   <div class="tab t-yellow" data-tab="pj">批次改價</div>
   <div class="tab t-green" data-tab="np">商品建檔</div>
+  <div class="tab t-gray hidden" data-tab="acct" id="tabAcct">帳號</div>
 </div>
 <main>
 <section id="panel-img">
@@ -343,7 +362,31 @@
     <div id="logNp" style="font-family:Consolas,monospace;font-size:12px;background:#1f2937;color:#d1d5db;padding:12px;border-radius:8px;max-height:200px;overflow:auto;white-space:pre-wrap;margin-top:12px">尚未開始</div>
   </div>
 </section>
+<section id="panel-acct" class="hidden">
+  <div class="card">
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+      <b>帳號</b><span class="muted">每人一組，離職按「停用」</span><span class="sp" style="flex:1"></span>
+      <button class="btn" id="btnAcctAdd">新增帳號</button>
+    </div>
+    <table id="tblAcct"><thead><tr><th>名字</th><th>信箱</th><th>批次中心</th><th>實穿工具</th><th>管理者</th><th>狀態</th><th></th></tr></thead><tbody></tbody></table>
+  </div>
+  <div class="card hidden" id="acctForm">
+    <div class="opts">
+      <label class="field">名字 <input type="text" id="acctName" size="8"></label>
+      <label class="field">信箱 <input type="email" id="acctEmail" size="28"></label>
+      <label class="field"><input type="checkbox" id="acctBatch" checked> 批次中心</label>
+      <label class="field"><input type="checkbox" id="acctReels" checked> 實穿工具</label>
+      <label class="field"><input type="checkbox" id="acctAdmin"> 管理者</label>
+      <button class="btn" id="btnAcctSave">建立並寄設定密碼信</button>
+      <button class="btn ghost" id="btnAcctCancel">取消</button>
+    </div>
+    <div id="acctMsg" class="muted"></div>
+  </div>
+</section>
 </main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="/__/firebase/init.js"></script>
 
 <script>
 // ===== 設定 =====
@@ -357,19 +400,97 @@ function log(msg, cls){ var t = new Date().toTimeString().slice(0,8); logEl.text
 function clearLog(){ logEl.textContent = ""; }
 function setBar(p){ $('#bar').style.width = Math.round(p*100) + "%"; }
 
-try { $('#who').value = localStorage.getItem('vv_who') || ""; } catch(e){}
-$('#who').addEventListener('change', function(){ try{ localStorage.setItem('vv_who', this.value); }catch(e){} });
-
+// ---------- 登入（每人一組 Firebase 帳號；後端查名單才放行） ----------
+var ME = null;
 async function api(action, payload){
+  var u = firebase.auth().currentUser;
+  if (!u) throw new Error('請先登入');
+  var tk = await u.getIdToken();
   var r = await fetch(FN_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Tool-Password': $('#pw').value },
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tk },
     body: JSON.stringify(Object.assign({ action: action }, payload || {}))
   });
   var j = await r.json().catch(function(){ return {}; });
   if (!r.ok){ var e = new Error(j.error || ('HTTP ' + r.status)); e.data = j; throw e; }
   return j;
 }
+function lockUI(msg){ ME = null; $('#lock').style.display = 'flex'; $('#loginMsg').textContent = msg || ''; $('#who').value = ''; $('#tabAcct').classList.add('hidden'); }
+async function afterLogin(){
+  try {
+    var j = await api('me');            // 名單裡才有資料；沒權限會是 401/403
+    ME = j.user;
+    if (!ME.tools || !ME.tools.batch) { await firebase.auth().signOut(); lockUI('這個帳號沒有批次中心的權限'); return; }
+    $('#who').value = ME.name || ME.email;
+    $('#tabAcct').classList.toggle('hidden', !ME.admin);
+    $('#lock').style.display = 'none';
+  } catch(e) {
+    await firebase.auth().signOut().catch(function(){});
+    lockUI(e.message || '登入失敗');
+  }
+}
+firebase.auth().onAuthStateChanged(function(u){ if (u) afterLogin(); else lockUI(''); });
+$('#btnLogin').addEventListener('click', async function(){
+  $('#loginMsg').textContent = '登入中…';
+  try { await firebase.auth().signInWithEmailAndPassword($('#loginEmail').value.trim(), $('#loginPw').value); }
+  catch(e){ $('#loginMsg').textContent = ({'auth/wrong-password':'密碼錯誤','auth/user-not-found':'沒有這個帳號','auth/invalid-credential':'信箱或密碼錯誤','auth/user-disabled':'這個帳號已停用','auth/too-many-attempts-try-later':'錯太多次，請稍後再試'})[e.code] || e.message; }
+});
+$('#loginPw').addEventListener('keydown', function(e){ if (e.key === 'Enter') $('#btnLogin').click(); });
+$('#btnForgot').addEventListener('click', async function(e){
+  e.preventDefault();
+  var em = $('#loginEmail').value.trim(); if (!em) { $('#loginMsg').textContent = '先填信箱'; return; }
+  try { await firebase.auth().sendPasswordResetEmail(em); $('#loginMsg').textContent = '已寄出設定密碼的信到 ' + em; }
+  catch(err){ $('#loginMsg').textContent = err.message; }
+});
+$('#btnLogout').addEventListener('click', function(){ firebase.auth().signOut(); });
+
+// ---------- 帳號管理（管理者） ----------
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+var ACCTS = [];
+function acctRender(){
+  var tb = $('#tblAcct tbody'); tb.innerHTML = '';
+  ACCTS.forEach(function(a){
+    var tr = document.createElement('tr');
+    var me = ME && a.uid === ME.uid;
+    tr.innerHTML = '<td>' + esc(a.name) + (me ? ' <span class="muted">（我）</span>' : '') + '</td><td>' + esc(a.email) + '</td>' +
+      '<td><input type="checkbox" data-k="batch"' + (a.tools.batch ? ' checked' : '') + '></td>' +
+      '<td><input type="checkbox" data-k="reels"' + (a.tools.reels ? ' checked' : '') + '></td>' +
+      '<td><input type="checkbox" data-k="admin"' + (a.admin ? ' checked' : '') + (me ? ' disabled' : '') + '></td>' +
+      '<td>' + (a.disabled ? '<span style="color:var(--red)">已停用</span>' : '使用中') + '</td>' +
+      '<td style="white-space:nowrap">' + (me ? '' : '<button class="btn ghost" data-act="toggle">' + (a.disabled ? '啟用' : '停用') + '</button> ') + '<button class="btn ghost" data-act="reset">寄重設密碼信</button></td>';
+    Array.prototype.forEach.call(tr.querySelectorAll('input[type=checkbox]'), function(cb){
+      cb.addEventListener('change', async function(){
+        var patch = {}; var k = cb.dataset.k;
+        if (k === 'admin') patch.admin = cb.checked; else { patch.tools = { batch: tr.querySelector('[data-k=batch]').checked, reels: tr.querySelector('[data-k=reels]').checked }; }
+        try { var j = await api('acct_update', Object.assign({ uid: a.uid }, patch)); ACCTS = j.accounts; acctRender(); } catch(e){ alert(e.message); acctRender(); }
+      });
+    });
+    Array.prototype.forEach.call(tr.querySelectorAll('button'), function(b){
+      b.addEventListener('click', async function(){
+        try {
+          if (b.dataset.act === 'toggle') { if (!a.disabled && !confirm('停用 ' + a.name + '？她的工具會立刻無法使用。')) return; var j = await api('acct_update', { uid: a.uid, disabled: !a.disabled }); ACCTS = j.accounts; acctRender(); }
+          else { await firebase.auth().sendPasswordResetEmail(a.email); alert('已寄到 ' + a.email); }
+        } catch(e){ alert(e.message); }
+      });
+    });
+    tb.appendChild(tr);
+  });
+}
+async function acctLoad(){ try { var j = await api('acct_list'); ACCTS = j.accounts; acctRender(); } catch(e){ alert(e.message); } }
+$('#btnAcctAdd').addEventListener('click', function(){ $('#acctForm').classList.remove('hidden'); $('#acctMsg').textContent = ''; });
+$('#btnAcctCancel').addEventListener('click', function(){ $('#acctForm').classList.add('hidden'); });
+$('#btnAcctSave').addEventListener('click', async function(){
+  var email = $('#acctEmail').value.trim(), name = $('#acctName').value.trim();
+  if (!email || !name) { $('#acctMsg').textContent = '名字和信箱都要填'; return; }
+  $('#acctMsg').textContent = '建立中…';
+  try {
+    var j = await api('acct_create', { email: email, name: name, admin: $('#acctAdmin').checked, tools: { batch: $('#acctBatch').checked, reels: $('#acctReels').checked } });
+    ACCTS = j.accounts; acctRender();
+    await firebase.auth().sendPasswordResetEmail(email);
+    $('#acctMsg').textContent = '已建立，設定密碼的信已寄到 ' + email + '（請她照信裡的連結設密碼後登入）';
+    $('#acctEmail').value = ''; $('#acctName').value = '';
+  } catch(e){ $('#acctMsg').textContent = e.message; }
+});
 
 $('#btnPing').addEventListener('click', async function(){
   $('#pingMsg').textContent = "連線中…";
@@ -752,6 +873,8 @@ Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(t){
     $('#panel-mk').classList.toggle('hidden', t.dataset.tab !== 'mk');
     $('#panel-np').classList.toggle('hidden', t.dataset.tab !== 'np');
     $('#panel-pj').classList.toggle('hidden', t.dataset.tab !== 'pj');
+    $('#panel-acct').classList.toggle('hidden', t.dataset.tab !== 'acct');
+    if (t.dataset.tab === 'acct') acctLoad();
   });
 });
 
