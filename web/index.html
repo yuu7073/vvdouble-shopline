@@ -368,14 +368,20 @@
       <b>帳號</b><span class="muted">每人一組，離職按「停用」</span><span class="sp" style="flex:1"></span>
       <button class="btn" id="btnAcctAdd">新增帳號</button>
     </div>
-    <table id="tblAcct"><thead><tr><th>名字</th><th>信箱</th><th>批次中心</th><th>實穿工具</th><th>管理者</th><th>狀態</th><th></th></tr></thead><tbody></tbody></table>
+    <table id="tblAcct"><thead><tr><th>名字</th><th>信箱</th><th>批次中心</th><th>實穿工具</th><th>FB貼文</th><th>美編工具</th><th>長圖合併</th><th>文案</th><th>輪播貼文</th><th>補貨</th><th>管理者</th><th>狀態</th><th></th></tr></thead><tbody></tbody></table>
   </div>
   <div class="card hidden" id="acctForm">
     <div class="opts">
       <label class="field">名字 <input type="text" id="acctName" size="8"></label>
       <label class="field">信箱 <input type="email" id="acctEmail" size="28"></label>
-      <label class="field"><input type="checkbox" id="acctBatch" checked> 批次中心</label>
-      <label class="field"><input type="checkbox" id="acctReels" checked> 實穿工具</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="batch" checked> 批次中心</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="reels"> 實穿工具</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="fbpost"> FB貼文</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="imgtool"> 美編工具</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="longimg"> 長圖合併</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="write"> 文案</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="carousel"> 輪播貼文</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="restock"> 補貨</label>
       <label class="field"><input type="checkbox" id="acctAdmin"> 管理者</label>
       <button class="btn" id="btnAcctSave">建立並寄設定密碼信</button>
       <button class="btn ghost" id="btnAcctCancel">取消</button>
@@ -447,21 +453,21 @@ $('#btnLogout').addEventListener('click', function(){ firebase.auth().signOut();
 // ---------- 帳號管理（管理者） ----------
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 var ACCTS = [];
+var TOOL_KEYS = ['batch','reels','fbpost','imgtool','longimg','write','carousel','restock'];
 function acctRender(){
   var tb = $('#tblAcct tbody'); tb.innerHTML = '';
   ACCTS.forEach(function(a){
     var tr = document.createElement('tr');
     var me = ME && a.uid === ME.uid;
     tr.innerHTML = '<td>' + esc(a.name) + (me ? ' <span class="muted">（我）</span>' : '') + '</td><td>' + esc(a.email) + '</td>' +
-      '<td><input type="checkbox" data-k="batch"' + (a.tools.batch ? ' checked' : '') + '></td>' +
-      '<td><input type="checkbox" data-k="reels"' + (a.tools.reels ? ' checked' : '') + '></td>' +
+      TOOL_KEYS.map(function(k){ return '<td><input type="checkbox" data-k="' + k + '"' + (a.tools[k] ? ' checked' : '') + '></td>'; }).join('') +
       '<td><input type="checkbox" data-k="admin"' + (a.admin ? ' checked' : '') + (me ? ' disabled' : '') + '></td>' +
       '<td>' + (a.disabled ? '<span style="color:var(--red)">已停用</span>' : '使用中') + '</td>' +
       '<td style="white-space:nowrap">' + (me ? '' : '<button class="btn ghost" data-act="toggle">' + (a.disabled ? '啟用' : '停用') + '</button> ') + '<button class="btn ghost" data-act="reset">寄重設密碼信</button></td>';
     Array.prototype.forEach.call(tr.querySelectorAll('input[type=checkbox]'), function(cb){
       cb.addEventListener('change', async function(){
         var patch = {}; var k = cb.dataset.k;
-        if (k === 'admin') patch.admin = cb.checked; else { patch.tools = { batch: tr.querySelector('[data-k=batch]').checked, reels: tr.querySelector('[data-k=reels]').checked }; }
+        if (k === 'admin') patch.admin = cb.checked; else { patch.tools = {}; TOOL_KEYS.forEach(function(t){ patch.tools[t] = tr.querySelector('[data-k=' + t + ']').checked; }); }
         try { var j = await api('acct_update', Object.assign({ uid: a.uid }, patch)); ACCTS = j.accounts; acctRender(); } catch(e){ alert(e.message); acctRender(); }
       });
     });
@@ -484,7 +490,7 @@ $('#btnAcctSave').addEventListener('click', async function(){
   if (!email || !name) { $('#acctMsg').textContent = '名字和信箱都要填'; return; }
   $('#acctMsg').textContent = '建立中…';
   try {
-    var j = await api('acct_create', { email: email, name: name, admin: $('#acctAdmin').checked, tools: { batch: $('#acctBatch').checked, reels: $('#acctReels').checked } });
+    var j = await api('acct_create', { email: email, name: name, admin: $('#acctAdmin').checked, tools: (function(){ var t = {}; Array.prototype.forEach.call(document.querySelectorAll('.acctTool'), function(c){ t[c.dataset.k] = c.checked; }); return t; })() });
     ACCTS = j.accounts; acctRender();
     await firebase.auth().sendPasswordResetEmail(email);
     $('#acctMsg').textContent = '已建立，設定密碼的信已寄到 ' + email + '（請她照信裡的連結設密碼後登入）';

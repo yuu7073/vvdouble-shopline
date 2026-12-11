@@ -127,10 +127,11 @@ function cors(req, res) {
 }
 
 // ---------- 每人一組帳號（Firebase Authentication + /tools/roles 名單） ----------
-// 名單：/tools/roles/<uid> = { email, name, admin, tools:{batch,reels}, disabled }
+// 名單：/tools/roles/<uid> = { email, name, admin, tools:{<TOOL_KEYS>}, disabled }
 // 第一位管理者：名單是空的時候，用 BOOTSTRAP_ADMIN 這個信箱登入就自動成為管理者（之後名單不空就不再觸發）
 const BOOTSTRAP_ADMIN = "yuu7073@gmail.com";
-const TOOL_KEYS = ["batch", "reels"];
+// 工具代號：batch 批次中心、reels 實穿草稿產生器、fbpost FB 貼文、imgtool 美編工具、longimg 長圖合併、write 文案產生器、carousel 輪播貼文、restock 補貨工具
+const TOOL_KEYS = ["batch", "reels", "fbpost", "imgtool", "longimg", "write", "carousel", "restock"];
 
 async function authUser(req, db) {
   const m = /^Bearer (.+)$/.exec(req.get("Authorization") || "");
@@ -142,7 +143,8 @@ async function authUser(req, db) {
   if (!snap.exists()) {
     const all = await db.ref("/tools/roles").get();
     if (!all.exists() && dec.email && dec.email.toLowerCase() === BOOTSTRAP_ADMIN && dec.email_verified !== false) {
-      await ref.set({ email: dec.email, name: "Vivian", admin: true, tools: { batch: true, reels: true }, createdAt: Date.now() });
+      const allTools = {}; TOOL_KEYS.forEach((k) => { allTools[k] = true; });
+      await ref.set({ email: dec.email, name: "Vivian", admin: true, tools: allTools, createdAt: Date.now() });
       snap = await ref.get();
     } else {
       return null;
@@ -508,7 +510,9 @@ exports.shopline = onRequest(
       return res.status(400).json({ error: String(e.message || e) });
     }
     if (action === "me") return res.json({ ok: true, user });
-    if (!user.tools.batch) return res.status(403).json({ error: "這個帳號沒有「批次中心」權限" });
+    // 美編工具（imgtool）只能用查商品＋AI 文案這幾個唯讀動作；其他動作要批次中心權限
+    const IMG_ACTIONS = new Set(["ping", "search", "getProduct", "genCopy"]);
+    if (!user.tools.batch && !(user.tools.imgtool && IMG_ACTIONS.has(String(action || "")))) return res.status(403).json({ error: "這個帳號沒有這個工具的權限" });
     req.body.uploader = user.name;   // 操作者改由帳號決定，網頁送來的一律忽略
 
     const token = SHOPLINE_TOKEN.value();
@@ -1609,6 +1613,95 @@ exports.reels = onRequest(
       }
     } catch (e) {
       console.error(e);
+      return res.status(500).json({ error: String((e && e.message) || e) });
+    }
+  }
+);
+
+
+// ---------- 各工具共用：登入檢查、AI 代呼叫（金鑰在後端）、輪播圖片 ----------
+// 網頁登入 vvdouble-shopline 的 Firebase 帳號，送 ID token 過來；這裡查 /tools/roles 名單與該工具權限
+const AI_MODELS = { write: "claude-sonnet-4-6", carousel: "claude-sonnet-4-6", restock: "claude-sonnet-4-20250514" };
+const AI_DAILY_LIMIT = 300;               // 每人每天呼叫上限（防止帳號外流被濫用）
+const CIMG_BUCKET = "vvdouble-shopline-carousel";
+const TOOLS_SELF = "https://asia-east1-vvdouble-shopline.cloudfunctions.net/tools";
+const twDay = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+
+exports.tools = onRequest(
+  { region: "asia-east1", memory: "512MiB", timeoutSeconds: 180, secrets: [ANTHROPIC_KEY], cors: false },
+  async (req, res) => {
+    if (req.method === "GET") {
+      // 輪播貼文的圖片：網址含 48 碼亂數，只存在登入後才讀得到的草稿裡
+      if (req.query.op === "cimg") {
+        const k = String(req.query.k || "");
+        if (!/^[a-f0-9]{48}$/.test(k)) return res.status(404).send("");
+        const file = admin.storage().bucket(CIMG_BUCKET).file(`carousel/${k}.jpg`);
+        const [ok] = await file.exists().catch(() => [false]);
+        if (!ok) return res.status(404).send("");
+        res.set("Content-Type", "image/jpeg");
+        res.set("Cache-Control", "private, max-age=604800");
+        res.set("X-Robots-Tag", "noindex");
+        res.set("Access-Control-Allow-Origin", "https://yuu7073.github.io");
+        return file.createReadStream().on("error", () => res.status(500).end()).pipe(res);
+      }
+      if (req.query.op === "version") return res.json({ tools: "2026-12-11a" });
+      return res.status(404).send("");
+    }
+    cors(req, res);
+    if (req.method === "OPTIONS") return res.status(204).send("");
+    if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
+    const db = admin.database();
+    const user = await authUser(req, db);
+    if (!user) return res.status(401).json({ error: "請先登入（帳號沒有權限或已停用）" });
+    const b = req.body || {};
+    const action = String(b.action || "");
+    if (action === "me") return res.json({ ok: true, user: { uid: user.uid, name: user.name, email: user.email, admin: user.admin, tools: user.tools } });
+    const tool = String(b.tool || "");
+    if (!TOOL_KEYS.includes(tool) || !user.tools[tool]) return res.status(403).json({ error: "這個帳號沒有這個工具的權限" });
+    try {
+      switch (action) {
+        case "ai": {
+          const model = AI_MODELS[tool];
+          if (!model) return res.status(400).json({ error: "這個工具不能用 AI" });
+          const prompt = typeof b.prompt === "string" ? b.prompt : "";
+          if (!prompt || prompt.length > 200000) return res.status(400).json({ error: "內容是空的或太長" });
+          const maxTokens = Math.max(1, Math.min(8000, Number(b.max_tokens) || 2000));
+          const cnt = await db.ref(`/tools/usage/${twDay()}/${user.uid}`).transaction((n) => (n || 0) + 1);
+          if ((cnt.snapshot.val() || 0) > AI_DAILY_LIMIT) return res.status(429).json({ error: "今天的 AI 使用次數已達上限，請明天再試或找 Vivian" });
+          const key = ANTHROPIC_KEY.value();
+          if (!key) return res.status(500).json({ error: "後端尚未設定 AI 金鑰" });
+          const r = await fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+            body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: "user", content: prompt }] }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) return res.status(502).json({ error: "AI 錯誤：" + ((j.error && j.error.message) || ("HTTP " + r.status)) });
+          return res.json({ content: j.content || [], stop_reason: j.stop_reason || "" });
+        }
+        case "cimg_put": {
+          if (tool !== "carousel") return res.status(400).json({ error: "不支援" });
+          const b64 = String(b.b64 || "");
+          if (!b64 || b64.length > 11000000) return res.status(400).json({ error: "圖片是空的或太大" });
+          const bucket = admin.storage().bucket(CIMG_BUCKET);
+          const [exists] = await bucket.exists();
+          if (!exists) await bucket.create({ location: "asia-east1" });
+          const k = require("crypto").randomBytes(24).toString("hex");
+          await bucket.file(`carousel/${k}.jpg`).save(Buffer.from(b64, "base64"), { contentType: "image/jpeg", resumable: false });
+          return res.json({ ok: true, key: k, url: `${TOOLS_SELF}?op=cimg&k=${k}` });
+        }
+        case "cimg_del": {
+          if (tool !== "carousel") return res.status(400).json({ error: "不支援" });
+          const k = String(b.key || "");
+          if (!/^[a-f0-9]{48}$/.test(k)) return res.json({ ok: true });
+          await admin.storage().bucket(CIMG_BUCKET).file(`carousel/${k}.jpg`).delete({ ignoreNotFound: true });
+          return res.json({ ok: true });
+        }
+        default:
+          return res.status(400).json({ error: "未知 action" });
+      }
+    } catch (e) {
+      console.error("tools", e);
       return res.status(500).json({ error: String((e && e.message) || e) });
     }
   }

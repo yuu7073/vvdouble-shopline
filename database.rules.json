@@ -31,6 +31,15 @@
         ".read": true,
         ".write": false
       }
+    },
+    "carousel": {
+      ".read": "auth != null && root.child('tools/roles/' + auth.uid + '/tools/carousel').val() === true && root.child('tools/roles/' + auth.uid + '/disabled').val() !== true",
+      ".write": "auth != null && root.child('tools/roles/' + auth.uid + '/tools/carousel').val() === true && root.child('tools/roles/' + auth.uid + '/disabled').val() !== true",
+      "posts": {
+        ".indexOn": [
+          "updatedAt"
+        ]
+      }
     }
   }
 }
