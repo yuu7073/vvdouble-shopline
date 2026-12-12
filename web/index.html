@@ -421,12 +421,29 @@ async function api(action, payload){
   if (!r.ok){ var e = new Error(j.error || ('HTTP ' + r.status)); e.data = j; throw e; }
   return j;
 }
+// 沒有批次中心權限時，列出這個帳號能用的工具連結（只用固定網址，不讀資料庫內容）
+var TOOL_LINKS = [
+  ['imgtool', '美編工具', 'https://yuu7073.github.io/vvdouble-imgtool/studio.html'],
+  ['longimg', '長圖合併', 'https://yuu7073.github.io/vvdouble-imgtool/'],
+  ['fbpost', 'FB 貼文', 'https://yuu7073.github.io/vvdouble-fbpost/'],
+  ['write', '文案產生器', 'https://yuu7073.github.io/write/'],
+  ['carousel', '輪播貼文', 'https://yuu7073.github.io/vvdouble-carousel/'],
+  ['restock', '補貨工具', 'https://yuu7073.github.io/vvdouble-restock/']
+];
+function showMyTools(tools){
+  var box = $('#loginMsg'); var list = TOOL_LINKS.filter(function(t){ return tools[t[0]]; });
+  if (!list.length) return;
+  var wrap = document.createElement('div'); wrap.style.marginTop = '8px';
+  var lead = document.createElement('div'); lead.textContent = '你可以用的工具：'; wrap.appendChild(lead);
+  list.forEach(function(t){ var a = document.createElement('a'); a.href = t[2]; a.textContent = t[1]; a.style.cssText = 'display:block;margin-top:4px;color:#1F2430;font-weight:600'; wrap.appendChild(a); });
+  box.appendChild(wrap);
+}
 function lockUI(msg){ ME = null; $('#lock').style.display = 'flex'; $('#loginMsg').textContent = msg || ''; $('#who').value = ''; $('#tabAcct').classList.add('hidden'); }
 async function afterLogin(){
   try {
     var j = await api('me');            // 名單裡才有資料；沒權限會是 401/403
     ME = j.user;
-    if (!ME.tools || !ME.tools.batch) { await firebase.auth().signOut(); lockUI('這個帳號沒有批次中心的權限'); return; }
+    if (!ME.tools || !ME.tools.batch) { var mine = ME.tools || {}; await firebase.auth().signOut(); lockUI('這個帳號沒有批次中心的權限'); showMyTools(mine); return; }
     $('#who').value = ME.name || ME.email;
     $('#tabAcct').classList.toggle('hidden', !ME.admin);
     $('#lock').style.display = 'none';
