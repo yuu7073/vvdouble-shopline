@@ -130,8 +130,8 @@ function cors(req, res) {
 // 名單：/tools/roles/<uid> = { email, name, admin, tools:{<TOOL_KEYS>}, disabled }
 // 第一位管理者：名單是空的時候，用 BOOTSTRAP_ADMIN 這個信箱登入就自動成為管理者（之後名單不空就不再觸發）
 const BOOTSTRAP_ADMIN = "yuu7073@gmail.com";
-// 工具代號：batch 批次中心、reels 實穿草稿產生器、fbpost FB 貼文、imgtool 美編工具、longimg 長圖合併、write 文案產生器、carousel 輪播貼文、restock 補貨工具
-const TOOL_KEYS = ["batch", "reels", "fbpost", "imgtool", "longimg", "write", "carousel", "restock"];
+// 工具代號：batch 批次中心、reels 實穿草稿產生器、fbpost FB 貼文、imgtool 美編工具、longimg 長圖合併、write 文案產生器、carousel 輪播貼文、restock 補貨工具、ordermsg 訂單訊息
+const TOOL_KEYS = ["batch", "reels", "fbpost", "imgtool", "longimg", "write", "carousel", "restock", "ordermsg"];
 
 async function authUser(req, db) {
   const m = /^Bearer (.+)$/.exec(req.get("Authorization") || "");
