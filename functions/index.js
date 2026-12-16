@@ -1336,6 +1336,63 @@ exports.reels = onRequest(
           return res.json({ ok: true, authUrl: await newAuthUrl() });
         }
 
+        case "liveSplit": {
+          // 整場直播切款：一段逐字稿（約 25 分鐘）＋這檔新品名單 → 哪個時間在講哪一款
+          const keyS = await db.ref("/config/anthropicKey").get();
+          const key = keyS.exists() ? String(keyS.val() || "") : "";
+          const oaS = await db.ref("/config/openaiKey").get();
+          const oaKey = oaS.exists() ? String(oaS.val() || "") : "";
+          if (!key && !oaKey) throw new Error("沒有設定 AI 金鑰");
+          const lines = String(req.body.lines || "").slice(0, 60000);
+          const products = Array.isArray(req.body.products) ? req.body.products.slice(0, 120) : [];
+          const prev = String(req.body.prev || "").slice(0, 400);
+          if (!lines.trim()) return res.json({ ok: true, segments: [] });
+          const dayRef = db.ref(`/tools/usage/${twDay()}/${user.uid}/split`);
+          const used = (await dayRef.get()).val() || 0;
+          if (used >= 120) throw new Error("今天切款次數已達上限");
+          await dayRef.set(used + 1);
+          const sysPrompt = "你是服飾品牌的直播剪輯師。給你一場新品直播的逐字稿片段（每行開頭是 分:秒）和這檔新品的款式名單，請標出「哪一段時間在介紹哪一款」。\n" +
+            "規則：\n1. 一段 = 連續介紹同一款的時間（含講版型、材質、顏色、尺寸、怎麼搭、回答關於這款的留言）。主播幾乎不講品名，要靠描述（皮衣、牛仔裙、大傘擺裙、細肩帶背心、針織外套、大學T…）、顏色、價格對到名單裡的款式。\n" +
+            "2. 一套衣服身上同時有好幾款時，以「當下主要在講的那一款」為準；換講另一款就切一段。\n" +
+            "3. 開場寒暄、活動說明、付款運費、跟觀眾閒聊、等待換裝、跟哪一款都無關的留言 → 標成「閒聊」。\n" +
+            "4. 同一款可能被講好幾次（前面帶過、後面細講），各自標各自的時間，不要合併。\n" +
+            "5. 款式名稱一律照名單原文（不含顏色），對不到名單的用「其他」並在 note 寫你聽到的描述。\n" +
+            "6. 時間用 分:秒，段與段要接續不重疊、涵蓋整段逐字稿。\n" +
+            "只輸出 JSON：{\"segments\":[{\"product\":\"款式名\",\"start\":\"分:秒\",\"end\":\"分:秒\",\"colors\":[\"提到的顏色\"],\"note\":\"一句話\"}]}，不要其他文字。";
+          const userMsg = `這檔新品名單：\n${products.map((p, i) => `${i + 1}. ${p}`).join("\n")}\n\n${prev ? "上一段結尾在講：" + prev + "\n\n" : ""}逐字稿：\n${lines}`;
+          let text = "", lastErr = "";
+          if (key) {
+            try {
+              const r = await fetch("https://api.anthropic.com/v1/messages", {
+                method: "POST",
+                headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+                body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 4000, system: sysPrompt, messages: [{ role: "user", content: userMsg }] }),
+              });
+              const j = await r.json();
+              if (j.error) throw new Error(`${j.error.type || ""} ${j.error.message || ""}`.trim());
+              text = (j.content || []).filter((b) => b && b.type === "text").map((b) => b.text || "").join("\n");
+            } catch (e) { lastErr = String(e.message || e); text = ""; }
+          }
+          if (!text && oaKey) {
+            const r = await fetch("https://api.openai.com/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${oaKey}`, "content-type": "application/json" },
+              body: JSON.stringify({ model: "gpt-4o", temperature: 0, max_tokens: 4000, response_format: { type: "json_object" }, messages: [{ role: "system", content: sysPrompt }, { role: "user", content: userMsg }] }),
+            });
+            const j = await r.json();
+            if (j.error) throw new Error(`${lastErr ? lastErr + "；" : ""}OpenAI：${j.error.message || ""}`.trim());
+            text = j.choices?.[0]?.message?.content || "";
+          }
+          if (!text) throw new Error(lastErr || "AI 沒有回應");
+          const m = text.match(/\{[\s\S]*\}/);
+          let segs = [];
+          try { segs = JSON.parse(m ? m[0] : "{}").segments || []; } catch (e) { segs = []; }
+          const toSec = (t) => { const mm = String(t || "").match(/(\d+):(\d+)/); return mm ? Number(mm[1]) * 60 + Number(mm[2]) : null; };
+          segs = segs.map((x) => ({ product: String(x.product || "其他"), start: toSec(x.start), end: toSec(x.end), colors: Array.isArray(x.colors) ? x.colors.map(String) : [], note: String(x.note || "") }))
+            .filter((x) => x.start != null && x.end != null && x.end > x.start);
+          return res.json({ ok: true, segments: segs });
+        }
+
         case "condense": {
           // 講解影片：逐句稿太長 → 用 Anthropic 挑重點句（照原順序），總長不超過目標秒數
           const keyS = await db.ref("/config/anthropicKey").get();
@@ -1560,6 +1617,25 @@ exports.reels = onRequest(
             return { tab, code, key: g.key, year: y, month: m, day: d, items };
           }).sort((a, b) => (b.year - a.year) || (b.month - a.month) || (b.day - a.day) || (b.key < a.key ? -1 : 1));
           return res.json({ ok: true, updated: new Date().toISOString(), days, total: raw.length, tabs });
+        }
+
+        case "recentProducts": {
+          // 最近上架的款式（直播切款用的名單）：依建立日期往回抓，去掉顏色尾綴後去重
+          const days = Math.max(1, Math.min(60, Number(req.body.days) || 21));
+          const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+          const r = await slFetchR(token, `/products/search?created_at=${encodeURIComponent("gte:" + since)}&per_page=300&sort_type=created_at&sort_by=desc&fields[]=items.id&fields[]=items.title_translations&fields[]=items.status&fields[]=items.created_at`);
+          const styles = new Map();
+          (r.body.items || []).forEach((it) => {
+            const title = ((it.title_translations || {})["zh-hant"] || "").trim();
+            if (!title || it.status === "removed") return;
+            const base = title.replace(/\s*[-－–—]\s*[^-－–—]{1,6}$/, "").trim();
+            const color = title.length > base.length ? title.slice(base.length).replace(/^\s*[-－–—]\s*/, "") : "";
+            if (!styles.has(base)) styles.set(base, { name: base, colors: [], created: it.created_at, ids: [] });
+            const st = styles.get(base);
+            if (color && !st.colors.includes(color)) st.colors.push(color);
+            st.ids.push(it.id);
+          });
+          return res.json({ ok: true, styles: [...styles.values()] });
         }
 
         case "findProducts": {
