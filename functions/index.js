@@ -1382,12 +1382,14 @@ exports.reels = onRequest(
           fd.append("language", "zh");
           fd.append("response_format", "verbose_json");
           fd.append("timestamp_granularities[]", "segment");
+          fd.append("timestamp_granularities[]", "word");
           fd.append("prompt", String(req.body.prompt || "繁體中文，口語介紹衣服：版型、尺碼、顏色、搭配。"));
           const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: fd });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) throw new Error(`語音轉字失敗：${j.error?.message || r.status}`);
           const segs = (j.segments || []).map((x) => ({ start: Math.round(x.start * 100) / 100, end: Math.round(x.end * 100) / 100, text: String(x.text || "").trim(), nsp: x.no_speech_prob || 0 }));
-          return res.json({ ok: true, text: j.text || "", segments: segs, duration: j.duration || 0 });
+          const words = (j.words || []).map((x) => ({ w: String(x.word || ""), s: Math.round(x.start * 100) / 100, e: Math.round(x.end * 100) / 100 }));
+          return res.json({ ok: true, text: j.text || "", segments: segs, words, duration: j.duration || 0 });
         }
 
         case "ytAuthUrl": {
