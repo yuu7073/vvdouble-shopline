@@ -1336,6 +1336,34 @@ exports.reels = onRequest(
           return res.json({ ok: true, authUrl: await newAuthUrl() });
         }
 
+        case "condense": {
+          // 講解影片：逐句稿太長 → 用 Anthropic 挑重點句（照原順序），總長不超過目標秒數
+          const keyS = await db.ref("/config/anthropicKey").get();
+          const key = keyS.exists() ? String(keyS.val() || "") : "";
+          if (!key) throw new Error("沒有設定 Anthropic 金鑰");
+          const sents = Array.isArray(req.body.sentences) ? req.body.sentences.slice(0, 400) : [];
+          const target = Math.max(20, Math.min(600, Number(req.body.target) || 90));
+          const name = String(req.body.name || "");
+          if (!sents.length) return res.json({ ok: true, keep: [] });
+          const listing = sents.map((x, i) => `${i}\t${Number(x.dur || 0).toFixed(1)}s\t${String(x.text || "").trim()}`).join("\n");
+          const r = await fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST",
+            headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "claude-sonnet-5-5", max_tokens: 2000, thinking: { type: "between_tools" },
+              system: "你是服飾品牌的短影音剪輯師。給你一支口播講解的逐句稿（每行：編號、秒數、句子），要剪成指定長度以內的精華版。\n規則：只能挑原句、不能改寫；保持原本順序；優先留下講到版型、材質、尺碼、顏色、價格、怎麼搭、適合誰的句子；去掉寒暄、閒聊、重複、跟觀眾互動（回留言、叫人+1）、語助詞；開頭要留一句能讓人知道在講哪件衣服的句子，結尾留一句收尾（例如叫人去官網看）；挑出來的句子秒數加總不可超過目標秒數。\n只輸出一行 JSON：{\"keep\":[編號,…]}，不要其他文字。",
+              messages: [{ role: "user", content: `商品：${name}\n目標：${target} 秒以內\n\n${listing}` }],
+            }),
+          });
+          const j = await r.json();
+          if (j.error) throw new Error(`${j.error.type || ""} ${j.error.message || ""}`.trim());
+          const text = (j.content || []).filter((b) => b && b.type === "text").map((b) => b.text || "").join("\n");
+          const m = text.match(/\{[\s\S]*\}/);
+          let keep = [];
+          try { keep = (JSON.parse(m ? m[0] : "{}").keep || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x >= 0 && x < sents.length); } catch (e) { keep = []; }
+          return res.json({ ok: true, keep: [...new Set(keep)].sort((a, b) => a - b) });
+        }
+
         case "transcribe": {
           // 講解影片：口播音軌 → 逐句文字與時間（OpenAI whisper-1）。音訊由程式壓成 mp3 base64 送上來，不落地
           const keyS = await db.ref("/config/openaiKey").get();
