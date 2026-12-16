@@ -368,7 +368,7 @@
       <b>帳號</b><span class="muted">每人一組，離職按「停用」</span><span class="sp" style="flex:1"></span>
       <button class="btn" id="btnAcctAdd">新增帳號</button>
     </div>
-    <table id="tblAcct"><thead><tr><th>名字</th><th>信箱</th><th>批次中心</th><th>實穿工具</th><th>FB貼文</th><th>美編工具</th><th>長圖合併</th><th>文案</th><th>輪播貼文</th><th>補貨</th><th>訂單訊息</th><th>管理者</th><th>狀態</th><th></th></tr></thead><tbody></tbody></table>
+    <table id="tblAcct"><thead><tr><th>名字</th><th>信箱</th><th>批次中心</th><th>實穿工具</th><th>FB貼文</th><th>美編工具</th><th>長圖合併</th><th>文案</th><th>輪播貼文</th><th>補貨</th><th>訂單訊息</th><th>款式收集</th><th>管理者</th><th>狀態</th><th></th></tr></thead><tbody></tbody></table>
   </div>
   <div class="card hidden" id="acctForm">
     <div class="opts">
@@ -383,6 +383,7 @@
       <label class="field"><input type="checkbox" class="acctTool" data-k="carousel"> 輪播貼文</label>
       <label class="field"><input type="checkbox" class="acctTool" data-k="restock"> 補貨</label>
       <label class="field"><input type="checkbox" class="acctTool" data-k="ordermsg"> 訂單訊息</label>
+      <label class="field"><input type="checkbox" class="acctTool" data-k="styles"> 款式收集器</label>
       <label class="field"><input type="checkbox" id="acctAdmin"> 管理者</label>
       <button class="btn" id="btnAcctSave">建立並寄設定密碼信</button>
       <button class="btn ghost" id="btnAcctCancel">取消</button>
@@ -430,7 +431,8 @@ var TOOL_LINKS = [
   ['write', '文案產生器', 'https://yuu7073.github.io/write/'],
   ['carousel', '輪播貼文', 'https://yuu7073.github.io/vvdouble-carousel/'],
   ['restock', '補貨工具', 'https://yuu7073.github.io/vvdouble-restock/'],
-  ['ordermsg', '訂單訊息', 'https://yuu7073.github.io/vvdouble-ordermsg/']
+  ['ordermsg', '訂單訊息', 'https://yuu7073.github.io/vvdouble-ordermsg/'],
+  ['styles', '款式收集器', 'https://vvdouble-styles.web.app/']
 ];
 function showMyTools(tools){
   var box = $('#loginMsg'); var list = TOOL_LINKS.filter(function(t){ return tools[t[0]]; });
@@ -472,7 +474,7 @@ $('#btnLogout').addEventListener('click', function(){ firebase.auth().signOut();
 // ---------- 帳號管理（管理者） ----------
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 var ACCTS = [];
-var TOOL_KEYS = ['batch','reels','fbpost','imgtool','longimg','write','carousel','restock','ordermsg'];
+var TOOL_KEYS = ['batch','reels','fbpost','imgtool','longimg','write','carousel','restock','ordermsg','styles'];
 function acctRender(){
   var tb = $('#tblAcct tbody'); tb.innerHTML = '';
   ACCTS.forEach(function(a){

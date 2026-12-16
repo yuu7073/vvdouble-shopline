@@ -130,8 +130,8 @@ function cors(req, res) {
 // 名單：/tools/roles/<uid> = { email, name, admin, tools:{<TOOL_KEYS>}, disabled }
 // 第一位管理者：名單是空的時候，用 BOOTSTRAP_ADMIN 這個信箱登入就自動成為管理者（之後名單不空就不再觸發）
 const BOOTSTRAP_ADMIN = "yuu7073@gmail.com";
-// 工具代號：batch 批次中心、reels 實穿草稿產生器、fbpost FB 貼文、imgtool 美編工具、longimg 長圖合併、write 文案產生器、carousel 輪播貼文、restock 補貨工具、ordermsg 訂單訊息
-const TOOL_KEYS = ["batch", "reels", "fbpost", "imgtool", "longimg", "write", "carousel", "restock", "ordermsg"];
+// 工具代號：batch 批次中心、reels 實穿草稿產生器、fbpost FB 貼文、imgtool 美編工具、longimg 長圖合併、write 文案產生器、carousel 輪播貼文、restock 補貨工具、ordermsg 訂單訊息、styles 款式收集器
+const TOOL_KEYS = ["batch", "reels", "fbpost", "imgtool", "longimg", "write", "carousel", "restock", "ordermsg", "styles"];
 
 async function authUser(req, db) {
   const m = /^Bearer (.+)$/.exec(req.get("Authorization") || "");
@@ -165,6 +165,16 @@ async function accountAction(action, body, user, db) {
     return Object.keys(v).map((uid) => ({ uid, email: v[uid].email || "", name: v[uid].name || "", admin: !!v[uid].admin, tools: v[uid].tools || {}, disabled: !!v[uid].disabled, createdAt: v[uid].createdAt || 0 }))
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   };
+  // 款式收集器的圖存在 Storage，Storage 規則讀不到資料庫名單，所以同步一個 custom claim（styles:true）給它用
+  const syncStylesClaim = async (uid) => {
+    const r = (await db.ref(`/tools/roles/${uid}`).get()).val() || {};
+    const want = !!(r.tools && r.tools.styles) && !r.disabled;
+    const u = await admin.auth().getUser(uid);
+    const claims = { ...(u.customClaims || {}) };
+    if (!!claims.styles === want) return;
+    if (want) claims.styles = true; else delete claims.styles;
+    await admin.auth().setCustomUserClaims(uid, claims);
+  };
   switch (action) {
     case "acct_list":
       return { accounts: await listRoles(), me: user.uid };
@@ -179,6 +189,7 @@ async function accountAction(action, body, user, db) {
       try { u = await admin.auth().getUserByEmail(email); } catch (e) { u = null; }
       if (!u) u = await admin.auth().createUser({ email, displayName: name, password: require("crypto").randomBytes(24).toString("base64url") });
       await db.ref(`/tools/roles/${u.uid}`).set({ email, name, admin: !!body.admin, tools, createdAt: Date.now(), by: user.email });
+      await syncStylesClaim(u.uid);
       return { ok: true, uid: u.uid, accounts: await listRoles() };
     }
     case "acct_update": {
@@ -196,6 +207,7 @@ async function accountAction(action, body, user, db) {
         if (body.disabled) await admin.auth().revokeRefreshTokens(uid);     // 已登入的裝置立刻失效
       }
       await db.ref(`/tools/roles/${uid}`).update(patch);
+      await syncStylesClaim(uid);
       return { ok: true, accounts: await listRoles() };
     }
     default:

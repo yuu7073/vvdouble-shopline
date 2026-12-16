@@ -40,6 +40,12 @@
           "updatedAt"
         ]
       }
+    },
+    "styles": {
+      "user": {
+        ".read": "auth != null && root.child('tools/roles/' + auth.uid + '/tools/styles').val() === true && root.child('tools/roles/' + auth.uid + '/disabled').val() !== true",
+        ".write": "auth != null && root.child('tools/roles/' + auth.uid + '/tools/styles').val() === true && root.child('tools/roles/' + auth.uid + '/disabled').val() !== true"
+      }
     }
   }
 }
