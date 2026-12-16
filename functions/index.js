@@ -1320,17 +1320,46 @@ exports.reels = onRequest(
           const tk = await db.ref("/youtube/token").get();
           const client = await ytClient(db);
           const keyS = await db.ref("/config/anthropicKey").get();
+          const sttS = await db.ref("/config/openaiKey").get();
           const todoS = await db.ref("/config/todoUrl").get();
-          return res.json({ ok: true, youtube: tk.exists() ? { channel: tk.val().channel, at: tk.val().at } : null, client_ready: !!client, ai_ready: keyS.exists() && !!keyS.val(), todo_url: todoS.exists() ? todoS.val() : "" });
+          return res.json({ ok: true, youtube: tk.exists() ? { channel: tk.val().channel, at: tk.val().at } : null, client_ready: !!client, ai_ready: keyS.exists() && !!keyS.val(), stt_ready: sttS.exists() && !!sttS.val(), todo_url: todoS.exists() ? todoS.val() : "" });
         }
 
         case "ytSetup": {
           // 存 OAuth 用戶端（只做一次）
-          const { clientId, clientSecret, anthropicKey, todoUrl } = req.body;
+          const { clientId, clientSecret, anthropicKey, openaiKey, todoUrl } = req.body;
+          if (!user.admin) throw new Error("只有管理者可以改設定");
           if (clientId && clientSecret) await db.ref("/youtube/client").set({ client_id: clientId.trim(), client_secret: clientSecret.trim(), at: Date.now() });
           if (typeof anthropicKey === "string") await db.ref("/config/anthropicKey").set(anthropicKey.trim());
+          if (typeof openaiKey === "string") await db.ref("/config/openaiKey").set(openaiKey.trim());   // 語音轉字（講解影片）
           if (typeof todoUrl === "string") await db.ref("/config/todoUrl").set(todoUrl.trim());
           return res.json({ ok: true, authUrl: await newAuthUrl() });
+        }
+
+        case "transcribe": {
+          // 講解影片：口播音軌 → 逐句文字與時間（OpenAI whisper-1）。音訊由程式壓成 mp3 base64 送上來，不落地
+          const keyS = await db.ref("/config/openaiKey").get();
+          const key = keyS.exists() ? String(keyS.val() || "") : "";
+          if (!key) throw new Error("尚未設定語音轉字金鑰（設定頁）");
+          const b64 = String(req.body.audio || "");
+          if (!b64 || b64.length > 20 * 1024 * 1024) throw new Error("音訊太大或是空的");
+          const dayRef = db.ref(`/tools/usage/${twDay()}/${user.uid}/stt`);
+          const used = (await dayRef.get()).val() || 0;
+          if (used >= 60) throw new Error("今天語音轉字次數已達上限");
+          await dayRef.set(used + 1);
+          const buf = Buffer.from(b64, "base64");
+          const fd = new FormData();
+          fd.append("file", new Blob([buf], { type: "audio/mpeg" }), "talk.mp3");
+          fd.append("model", "whisper-1");
+          fd.append("language", "zh");
+          fd.append("response_format", "verbose_json");
+          fd.append("timestamp_granularities[]", "segment");
+          fd.append("prompt", String(req.body.prompt || "繁體中文，口語介紹衣服：版型、尺碼、顏色、搭配。"));
+          const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: fd });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(`語音轉字失敗：${j.error?.message || r.status}`);
+          const segs = (j.segments || []).map((x) => ({ start: Math.round(x.start * 100) / 100, end: Math.round(x.end * 100) / 100, text: String(x.text || "").trim(), nsp: x.no_speech_prob || 0 }));
+          return res.json({ ok: true, text: j.text || "", segments: segs, duration: j.duration || 0 });
         }
 
         case "ytAuthUrl": {
