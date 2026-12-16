@@ -1519,7 +1519,7 @@ exports.reels = onRequest(
           const name = String(req.body.name || "").trim();
           if (!name) return res.status(400).json({ error: "缺少名稱" });
           const q = encodeURIComponent(name);
-          const r = await slFetchR(token, `/products/search?query=${q}&per_page=30&fields[]=items.id&fields[]=items.title_translations&fields[]=items.status&fields[]=items.sku&fields[]=items.variations&fields[]=items.description_translations&fields[]=items.medias`);
+          const r = await slFetchR(token, `/products/search?query=${q}&per_page=30&fields[]=items.id&fields[]=items.title_translations&fields[]=items.status&fields[]=items.sku&fields[]=items.variations&fields[]=items.description_translations&fields[]=items.medias&fields[]=items.price&fields[]=items.price_sale`);
           const base = name.replace(/\s+/g, "");
           // 搜尋結果不一定帶描述：同名的前 8 筆逐一補撈描述與變體
           const list = (r.body.items || []);
@@ -1570,6 +1570,7 @@ exports.reels = onRequest(
               color: title.replace(/\s+/g, "").startsWith(base) ? title.replace(/\s+/g, "").slice(base.length).replace(/^[-－—–_ ]+/, "") : "",
               exact: title.replace(/\s+/g, "").startsWith(base),
               thumb: (((it.medias || [])[0] || {}).images || {}).original ? it.medias[0].images.original.url : "",
+              price: Number(((it.price_sale && it.price_sale.dollars) || (it.price || {}).dollars) || 0),
               embedded: m ? m[1] : null,
             };
           }).sort((a, b) => (b.exact - a.exact));
