@@ -1340,24 +1340,42 @@ exports.reels = onRequest(
           // 講解影片：逐句稿太長 → 用 Anthropic 挑重點句（照原順序），總長不超過目標秒數
           const keyS = await db.ref("/config/anthropicKey").get();
           const key = keyS.exists() ? String(keyS.val() || "") : "";
-          if (!key) throw new Error("沒有設定 Anthropic 金鑰");
+          const oaS = await db.ref("/config/openaiKey").get();
+          const oaKey = oaS.exists() ? String(oaS.val() || "") : "";
+          if (!key && !oaKey) throw new Error("沒有設定 AI 金鑰");
           const sents = Array.isArray(req.body.sentences) ? req.body.sentences.slice(0, 400) : [];
           const target = Math.max(20, Math.min(600, Number(req.body.target) || 90));
           const name = String(req.body.name || "");
           if (!sents.length) return res.json({ ok: true, keep: [] });
           const listing = sents.map((x, i) => `${i}\t${Number(x.dur || 0).toFixed(1)}s\t${String(x.text || "").trim()}`).join("\n");
-          const r = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-            body: JSON.stringify({
-              model: "claude-sonnet-5-5", max_tokens: 2000, thinking: { type: "between_tools" },
-              system: "你是服飾品牌的短影音剪輯師。給你一支口播講解的逐句稿（每行：編號、秒數、句子），要剪成指定長度以內的精華版。\n規則：只能挑原句、不能改寫；保持原本順序；優先留下講到版型、材質、尺碼、顏色、價格、怎麼搭、適合誰的句子；去掉寒暄、閒聊、重複、跟觀眾互動（回留言、叫人+1）、語助詞；開頭要留一句能讓人知道在講哪件衣服的句子，結尾留一句收尾（例如叫人去官網看）；挑出來的句子秒數加總不可超過目標秒數。\n只輸出一行 JSON：{\"keep\":[編號,…]}，不要其他文字。",
-              messages: [{ role: "user", content: `商品：${name}\n目標：${target} 秒以內\n\n${listing}` }],
-            }),
-          });
-          const j = await r.json();
-          if (j.error) throw new Error(`${j.error.type || ""} ${j.error.message || ""}`.trim());
-          const text = (j.content || []).filter((b) => b && b.type === "text").map((b) => b.text || "").join("\n");
+          const sysPrompt = "你是服飾品牌的短影音剪輯師。給你一支口播講解的逐句稿（每行：編號、秒數、句子），要剪成指定長度以內的精華版。\n規則：只能挑原句、不能改寫；保持原本順序；優先留下講到版型、材質、尺碼、顏色、價格、怎麼搭、適合誰的句子；去掉寒暄、閒聊、重複、跟觀眾互動（回留言、叫人+1）、語助詞；開頭要留一句能讓人知道在講哪件衣服的句子，結尾留一句收尾（例如叫人去官網看）；挑出來的句子秒數加總不可超過目標秒數。\n只輸出一行 JSON：{\"keep\":[編號,…]}，不要其他文字。";
+          const userMsg = `商品：${name}\n目標：${target} 秒以內\n\n${listing}`;
+          let text = "";
+          let lastErr = "";
+          if (key) {
+            // 先用 Anthropic；沒額度或失敗就換 OpenAI（語音轉字那把金鑰）
+            try {
+              const r = await fetch("https://api.anthropic.com/v1/messages", {
+                method: "POST",
+                headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+                body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 2000, system: sysPrompt, messages: [{ role: "user", content: userMsg }] }),
+              });
+              const j = await r.json();
+              if (j.error) throw new Error(`${j.error.type || ""} ${j.error.message || ""}`.trim());
+              text = (j.content || []).filter((b) => b && b.type === "text").map((b) => b.text || "").join("\n");
+            } catch (e) { lastErr = String(e.message || e); text = ""; }
+          }
+          if (!text && oaKey) {
+            const r = await fetch("https://api.openai.com/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${oaKey}`, "content-type": "application/json" },
+              body: JSON.stringify({ model: "gpt-4o-mini", temperature: 0, max_tokens: 1500, messages: [{ role: "system", content: sysPrompt }, { role: "user", content: userMsg }] }),
+            });
+            const j = await r.json();
+            if (j.error) throw new Error(`${lastErr ? lastErr + "；" : ""}OpenAI：${j.error.message || ""}`.trim());
+            text = j.choices?.[0]?.message?.content || "";
+          }
+          if (!text) throw new Error(lastErr || "AI 沒有回應");
           const m = text.match(/\{[\s\S]*\}/);
           let keep = [];
           try { keep = (JSON.parse(m ? m[0] : "{}").keep || []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x >= 0 && x < sents.length); } catch (e) { keep = []; }
